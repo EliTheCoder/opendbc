@@ -42,20 +42,11 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
     super().__init__(CP, CP_SP)
     self.press_frames_left = 0
     self.release_frames_left = 0
+    self.press_button = None
 
   def create_can_mock_button_messages(self, packer, CS, send_button) -> list[CanData]:
-    # Mid-release: stay off the bus so the BCM sees the button come back up.
-    if self.release_frames_left > 0:
-      return []
-
-    # Start a new press only once the previous one has been fully released.
-    if self.press_frames_left == 0:
-      self.press_frames_left = PRESS_FRAMES
-
-    self.press_frames_left -= 1
-    if self.press_frames_left == 0:
-      self.release_frames_left = RELEASE_FRAMES
-
+    # Pure emitter. All press/release timing lives in update(), which runs on every
+    # control frame; this just puts one CLU11 on the bus per frame of a live press.
     return [hyundaican.create_clu11(packer, self.frame, CS.clu11, send_button, self.CP)]
 
   def create_canfd_mock_button_messages(self, packer, CS, CAN, send_button) -> list[CanData]:
@@ -81,13 +72,28 @@ class IntelligentCruiseButtonManagementInterface(IntelligentCruiseButtonManageme
     self.frame = frame
     self.last_button_frame = last_button_frame
 
-    # The release countdown has to advance on every frame, not only while a button
-    # is being requested -- otherwise it stalls at idle and delays the next press.
+    # The press/release state machine advances on every control frame, and the
+    # button is latched when a press begins. A press therefore runs its full length
+    # in wall-clock time even when the planner's request pulses -- which it does:
+    # measured at 10Hz on/off, which previously reached the bus as 14ms taps and
+    # never moved the setpoint once across an 11 second decrease request.
+    requested = self.ICBM.sendButton
+    requesting = requested != SendButtonState.none
+
     if self.release_frames_left > 0:
       self.release_frames_left -= 1
+      self.press_button = None
+    elif self.press_frames_left > 0:
+      self.press_frames_left -= 1
+      if self.press_frames_left == 0:
+        self.release_frames_left = RELEASE_FRAMES
+    elif requesting:
+      # idle and a button is wanted: begin a press and latch which one
+      self.press_frames_left = PRESS_FRAMES
+      self.press_button = requested
 
-    if self.ICBM.sendButton != SendButtonState.none:
-      send_button = BUTTONS[self.ICBM.sendButton]
+    if self.press_button is not None and self.press_frames_left > 0:
+      send_button = BUTTONS[self.press_button]
 
       if self.CP.carFingerprint in CANFD_CAR:
         can_sends.extend(self.create_canfd_mock_button_messages(packer, CS, CAN, send_button))
