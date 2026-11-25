@@ -5,12 +5,13 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
+import copy
 from enum import StrEnum
 
 from opendbc.car import Bus, structs
 from opendbc.can.parser import CANParser
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.hyundai.values import HyundaiFlags
+from opendbc.car.hyundai.values import HyundaiFlags, CAR
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 
@@ -20,6 +21,10 @@ class CarStateExt:
     self.CP_SP = CP_SP
 
     self.aBasis = 0.0
+    self.msg_161 = {}
+    self.msg_162 = {}
+    self.mdps = {}
+    self.cruise_buttons_msg = {}
 
   def update_speed_limit(self, cp, cp_cam) -> float:
     speed_limit = 0
@@ -65,7 +70,7 @@ class CarStateExt:
       ret.cruiseState.available = cp.vl[cruise_msg][cruise_available_sig] != 0
       ret.cruiseState.enabled = cp.vl[cruise_msg][cruise_enabled_sig] != 0
       if cruise_speed_msg is not None:
-        cruise_speed_conv = CV.MPH_TO_MS if self.CP.flags & HyundaiFlags.TCU_GEARS else speed_conv
+        cruise_speed_conv = CV.MPH_TO_MS if self.CP.carFingerprint == CAR.KIA_OPTIMA_G4_FL_NON_SCC else speed_conv
         ret.cruiseState.speed = cp.vl[cruise_speed_msg][cruise_speed_sig] * cruise_speed_conv
       ret.cruiseState.standstill = False
       ret.cruiseState.nonAdaptive = False
@@ -87,5 +92,15 @@ class CarStateExt:
     cp_cam = can_parsers[Bus.cam]
 
     self.aBasis = cp.vl["TCS"]["aBasis"]
+
+    if self.CP_SP.flags & HyundaiFlagsSP.CCNC and not self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
+      self.msg_161 = copy.copy(cp_cam.vl["CCNC_0x161"])
+      self.msg_162 = copy.copy(cp_cam.vl["CCNC_0x162"])
+      self.mdps = copy.copy(cp.vl["MDPS"])
+      self.cruise_info = copy.copy(cp_cam.vl["SCC_CONTROL"])
+      self.cruise_buttons_msg = copy.copy(cp.vl["CRUISE_BUTTONS"])
+
+    if self.CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS and self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
+      self.cruise_buttons_msg = copy.copy(cp.vl[self.cruise_btns_msg_canfd])
 
     ret_sp.speedLimit = self.update_speed_limit(cp, cp_cam) * speed_factor
